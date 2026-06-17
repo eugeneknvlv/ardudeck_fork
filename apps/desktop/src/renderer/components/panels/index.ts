@@ -7,6 +7,8 @@ export { PositionPanel } from './PositionPanel';
 export { VelocityPanel } from './VelocityPanel';
 export { FlightModePanel } from './FlightModePanel';
 export { FlightControlPanel } from './FlightControlPanel';
+export { JoystickPanel } from './JoystickPanel';
+export { VideoPanel } from './VideoPanel';
 export { MapPanel } from './MapPanel';
 export { MessagesPanel } from './MessagesPanel';
 export { PreflightCheckCard } from '../prearm/PreflightCheckCard';
@@ -32,6 +34,8 @@ export const PANEL_COMPONENTS = {
   velocity: { component: 'VelocityPanel', title: 'Velocity' },
   flightMode: { component: 'FlightModePanel', title: 'Flight Mode' },
   flightControl: { component: 'FlightControlPanel', title: 'Flight Control' },
+  joystick: { component: 'JoystickPanel', title: 'Joystick' },
+  video: { component: 'VideoPanel', title: 'Video' },
   map: { component: 'MapPanel', title: 'Map' }, // Unified map with mission overlays
   messages: { component: 'MessagesPanel', title: 'Messages' },
   preflightCheck: { component: 'PreflightCheckCard', title: 'Pre-flight Checks' },

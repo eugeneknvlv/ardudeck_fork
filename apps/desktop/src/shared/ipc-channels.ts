@@ -435,6 +435,13 @@ export const IPC_CHANNELS = {
   // RC Override (synthetic stick input via RC_CHANNELS_OVERRIDE for bench testing)
   RC_OVERRIDE_SET: 'rc-override:set',
   RC_OVERRIDE_RELEASE: 'rc-override:release',
+  // RC Override streaming (continuous joystick control via RC_CHANNELS_OVERRIDE)
+  RC_OVERRIDE_STREAM: 'rc-override:stream',
+
+  // Low-latency RTSP video via the mediamtx WebRTC sidecar
+  VIDEO_START: 'video:start',
+  VIDEO_STOP: 'video:stop',
+  VIDEO_STATUS: 'video:status',
 
   // Mission Library (offline storage)
   MISSION_LIBRARY_LIST: 'mission-library:list',

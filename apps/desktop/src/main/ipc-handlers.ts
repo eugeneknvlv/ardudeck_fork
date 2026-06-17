@@ -243,6 +243,12 @@ const settingsStore = new Store<SettingsStoreSchema>({
 
 let currentTransport: Transport | null = null;
 let currentVehicleType = 0; // 1=plane, 2=copter, etc.
+// Joystick RC override watchdog: ArduPilot drops overrides after ~3s of
+// silence, but a frozen renderer/joystick must fail safe much faster. We
+// auto-release the override if no stream packet arrives within this window.
+let rcStreamWatchdog: NodeJS.Timeout | null = null;
+let rcStreamActive = false;
+const RC_STREAM_WATCHDOG_MS = 500;
 // Tracks last armed state reported to renderer so we only log on transitions
 let lastReportedArmed: boolean | null = null;
 let mavlinkParser: MAVLinkParser | null = null;
@@ -5680,6 +5686,13 @@ export function setupIpcHandlers(mainWindow: BrowserWindow): void {
   // Release RC override by sending UINT16_MAX on every channel - ArduPilot's
   // documented signal that the GCS is no longer overriding RC.
   ipcMain.handle(IPC_CHANNELS.RC_OVERRIDE_RELEASE, async () => {
+    // Stop any active joystick stream watchdog so it doesn't fire after a
+    // deliberate release.
+    if (rcStreamWatchdog) {
+      clearTimeout(rcStreamWatchdog);
+      rcStreamWatchdog = null;
+    }
+    rcStreamActive = false;
     if (!currentTransport?.isOpen || !connectionState.isConnected) {
       return { success: false, error: 'Not connected' };
     }
@@ -5701,6 +5714,92 @@ export function setupIpcHandlers(mainWindow: BrowserWindow): void {
       await currentTransport.write(packet);
       connectionState.packetsSent++;
       sendLog(mainWindow, 'info', 'RC override released');
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      return { success: false, error: message };
+    }
+  });
+
+  // Continuous joystick control: streams RC_CHANNELS_OVERRIDE from a physical
+  // USB gamepad polled in the renderer. Unlike RC_OVERRIDE_SET (one-shot bench
+  // test) this is meant to be called at 20-50 Hz for the whole flight. The
+  // renderer sends an array of up to 18 channel PWM values; 0 means "ignore
+  // this channel" per the MAVLink RC_CHANNELS_OVERRIDE convention so the FC
+  // keeps its own RX/failsafe value on unmapped channels.
+  //
+  // A main-side watchdog releases the override automatically if the stream
+  // stalls (frozen renderer, unplugged joystick, closed panel), so a hung GCS
+  // can't pin the sticks. ArduPilot requires the override to come from the GCS
+  // system id (SYSID_MYGCS, 255 here), which sendMavlinkPacket already uses.
+  const releaseRcOverride = async (): Promise<void> => {
+    if (rcStreamWatchdog) {
+      clearTimeout(rcStreamWatchdog);
+      rcStreamWatchdog = null;
+    }
+    rcStreamActive = false;
+    if (!currentTransport?.isOpen || !connectionState.isConnected || connectionState.protocol !== 'mavlink') {
+      return;
+    }
+    const RELEASE = 65535;
+    const payload = serializeRcChannelsOverride({
+      targetSystem: connectionState.systemId ?? 1,
+      targetComponent: 1,
+      chan1Raw: RELEASE, chan2Raw: RELEASE, chan3Raw: RELEASE, chan4Raw: RELEASE,
+      chan5Raw: RELEASE, chan6Raw: RELEASE, chan7Raw: RELEASE, chan8Raw: RELEASE,
+      chan9Raw: RELEASE, chan10Raw: RELEASE, chan11Raw: RELEASE, chan12Raw: RELEASE,
+      chan13Raw: RELEASE, chan14Raw: RELEASE, chan15Raw: RELEASE, chan16Raw: RELEASE,
+      chan17Raw: RELEASE, chan18Raw: RELEASE,
+    });
+    try {
+      const packet = await sendMavlinkPacket(RC_CHANNELS_OVERRIDE_ID, payload, RC_CHANNELS_OVERRIDE_CRC_EXTRA);
+      await currentTransport.write(packet);
+      connectionState.packetsSent++;
+    } catch {
+      // Transport may already be gone — nothing more we can do.
+    }
+  };
+
+  ipcMain.handle(IPC_CHANNELS.RC_OVERRIDE_STREAM, async (_, request: { channels: number[] }) => {
+    if (!currentTransport?.isOpen || !connectionState.isConnected) {
+      return { success: false, error: 'Not connected' };
+    }
+    if (connectionState.protocol !== 'mavlink') {
+      return { success: false, error: 'RC override requires MAVLink connection' };
+    }
+    try {
+      // Normalise to exactly 18 channels. Missing slots default to 0 = "ignore"
+      // so the FC keeps its own value (e.g. unmapped AUX channels).
+      const ch = (i: number): number => {
+        const v = request.channels[i];
+        if (v == null || !Number.isFinite(v)) return 0;
+        // Clamp to a sane PWM band; 0 stays as the ignore sentinel.
+        if (v === 0) return 0;
+        return Math.max(800, Math.min(2200, Math.round(v)));
+      };
+      const payload = serializeRcChannelsOverride({
+        targetSystem: connectionState.systemId ?? 1,
+        targetComponent: 1,
+        chan1Raw: ch(0), chan2Raw: ch(1), chan3Raw: ch(2), chan4Raw: ch(3),
+        chan5Raw: ch(4), chan6Raw: ch(5), chan7Raw: ch(6), chan8Raw: ch(7),
+        chan9Raw: ch(8), chan10Raw: ch(9), chan11Raw: ch(10), chan12Raw: ch(11),
+        chan13Raw: ch(12), chan14Raw: ch(13), chan15Raw: ch(14), chan16Raw: ch(15),
+        chan17Raw: ch(16), chan18Raw: ch(17),
+      });
+      const packet = await sendMavlinkPacket(RC_CHANNELS_OVERRIDE_ID, payload, RC_CHANNELS_OVERRIDE_CRC_EXTRA);
+      await currentTransport.write(packet);
+      connectionState.packetsSent++;
+      rcStreamActive = true;
+
+      // (Re)arm the watchdog. If the renderer stops streaming, release.
+      if (rcStreamWatchdog) clearTimeout(rcStreamWatchdog);
+      rcStreamWatchdog = setTimeout(() => {
+        if (rcStreamActive) {
+          sendLog(mainWindow, 'warn', 'Joystick RC stream stalled — releasing override (failsafe)');
+          void releaseRcOverride();
+        }
+      }, RC_STREAM_WATCHDOG_MS);
+
       return { success: true };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';

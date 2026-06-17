@@ -207,6 +207,21 @@ const api = {
   rcOverrideRelease: (): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.RC_OVERRIDE_RELEASE),
 
+  // Continuous joystick control — stream up to 18 RC channel PWM values
+  // (0 = "ignore channel") via RC_CHANNELS_OVERRIDE. Call at 20-50 Hz; a
+  // main-side watchdog auto-releases the override if the stream stalls.
+  rcOverrideStream: (channels: number[]): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.RC_OVERRIDE_STREAM, { channels }),
+
+  // Low-latency RTSP video (mediamtx WebRTC sidecar). videoStart returns the
+  // local WHEP URL the renderer connects to with a WebRTC PeerConnection.
+  videoStart: (rtspUrl: string): Promise<{ success: boolean; whepUrl?: string; error?: string }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.VIDEO_START, rtspUrl),
+  videoStop: (): Promise<{ success: boolean }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.VIDEO_STOP),
+  videoStatus: (): Promise<{ running: boolean; rtspUrl: string | null; whepUrl: string | null }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.VIDEO_STATUS),
+
   // MAVLink Signing
   signingSetKey: (passphrase: string): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.MAVLINK_SIGNING_SET_KEY, passphrase),

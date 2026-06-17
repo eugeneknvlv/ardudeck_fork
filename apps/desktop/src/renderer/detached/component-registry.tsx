@@ -21,6 +21,8 @@ import { VelocityPanel } from '../components/panels/VelocityPanel';
 import { PositionPanel } from '../components/panels/PositionPanel';
 import { FlightModePanel } from '../components/panels/FlightModePanel';
 import { FlightControlPanel } from '../components/panels/FlightControlPanel';
+import { JoystickPanel } from '../components/panels/JoystickPanel';
+import { VideoPanel } from '../components/panels/VideoPanel';
 import { MessagesPanel } from '../components/panels/MessagesPanel';
 import { MapPanel } from '../components/panels/MapPanel';
 import { TelemetryDashboard } from '../components/telemetry/TelemetryDashboard';
@@ -47,6 +49,8 @@ export const COMPONENT_REGISTRY: Record<string, DetachedComponentDef> = {
   position: { Component: PositionPanel as ComponentType<Record<string, unknown>>, defaultBounds: { width: 360, height: 280 } },
   'flight-mode': { Component: FlightModePanel as ComponentType<Record<string, unknown>>, defaultBounds: { width: 320, height: 220 } },
   'flight-control': { Component: FlightControlPanel as ComponentType<Record<string, unknown>>, defaultBounds: { width: 480, height: 360 } },
+  joystick: { Component: JoystickPanel as ComponentType<Record<string, unknown>>, defaultBounds: { width: 420, height: 640 } },
+  video: { Component: VideoPanel as ComponentType<Record<string, unknown>>, defaultBounds: { width: 800, height: 480 } },
   messages: { Component: MessagesPanel as ComponentType<Record<string, unknown>>, defaultBounds: { width: 560, height: 420 } },
   map: { Component: MapPanel as ComponentType<Record<string, unknown>>, defaultBounds: { width: 960, height: 720 } },
   'telemetry-dashboard': { Component: TelemetryDashboard as ComponentType<Record<string, unknown>>, defaultBounds: { width: 1280, height: 800 } },
