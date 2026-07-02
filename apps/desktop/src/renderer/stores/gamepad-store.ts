@@ -31,7 +31,7 @@ export type ButtonMode = 'momentary' | 'toggle';
 export interface ChannelConfig {
   /** RC channel number (1-18). */
   channel: number;
-  /** Human label for the UI (e.g. "Roll", "Throttle", "Flight Mode"). */
+  /** Optional user label shown beside RCi in the UI. */
   label: string;
   /** What drives this channel. */
   source: ChannelSourceKind;
@@ -53,6 +53,14 @@ export interface ChannelConfig {
   buttonMode: ButtonMode;
 }
 
+export interface JoystickMappingProfile {
+  id: string;
+  name: string;
+  channels: ChannelConfig[];
+  streamHz: number;
+  updatedAt: number;
+}
+
 export interface GamepadDevice {
   index: number;
   id: string;
@@ -67,6 +75,8 @@ interface GamepadState {
   enabled: boolean;
   /** Per-channel mapping/calibration. */
   channels: ChannelConfig[];
+  profiles: JoystickMappingProfile[];
+  activeProfileId: string | null;
   /** Live computed PWM per channel, for UI bars. */
   liveValues: number[];
   /** Live raw axis values for the calibration UI. */
@@ -84,6 +94,9 @@ interface GamepadState {
   updateChannel: (channel: number, patch: Partial<ChannelConfig>) => void;
   resetMapping: (preset?: PresetId) => void;
   setStreamHz: (hz: number) => void;
+  loadProfile: (id: string) => void;
+  saveProfile: (name?: string, id?: string) => JoystickMappingProfile;
+  deleteProfile: (id: string) => void;
   /** Start the rAF polling loop (call when the panel mounts). */
   startPolling: () => void;
   /** Stop polling + release any active override (call on unmount). */
@@ -96,15 +109,12 @@ interface GamepadState {
 
 export type PresetId = 'plane' | 'mode2' | 'empty';
 
-// AETR-ish default. Typical USB RC adapters expose Sticks as axes 0-3.
-// Axis 0 = right horizontal (Roll/Aileron), 1 = right vertical (Pitch),
-// 2 = left vertical (Throttle), 3 = left horizontal (Yaw/Rudder).
-// Browsers report "up" as negative on vertical axes, so pitch/throttle are
-// reversed by default to get stick-up = high PWM.
-function defaultChannels(preset: PresetId): ChannelConfig[] {
-  const base = (channel: number, label: string): ChannelConfig => ({
+const CHANNEL_COUNT = 8;
+
+function emptyChannel(channel: number): ChannelConfig {
+  return {
     channel,
-    label,
+    label: '',
     source: 'none',
     axisIndex: 0,
     buttonIndex: 0,
@@ -114,26 +124,18 @@ function defaultChannels(preset: PresetId): ChannelConfig[] {
     min: 1000,
     max: 2000,
     buttonMode: 'toggle',
-  });
+  };
+}
 
-  const channels: ChannelConfig[] = [
-    base(1, 'Roll / Aileron'),
-    base(2, 'Pitch / Elevator'),
-    base(3, 'Throttle'),
-    base(4, 'Yaw / Rudder'),
-    base(5, 'Flight Mode'),
-    base(6, 'AUX2'),
-    base(7, 'AUX3'),
-    base(8, 'AUX4'),
-  ];
+// AETR-ish default. Typical USB RC adapters expose Sticks as axes 0-3.
+function defaultChannels(preset: PresetId): ChannelConfig[] {
+  const channels = Array.from({ length: CHANNEL_COUNT }, (_, i) => emptyChannel(i + 1));
 
   if (preset === 'plane' || preset === 'mode2') {
     channels[0] = { ...channels[0]!, source: 'axis', axisIndex: 0, reverse: false };
     channels[1] = { ...channels[1]!, source: 'axis', axisIndex: 1, reverse: true };
     channels[2] = { ...channels[2]!, source: 'axis', axisIndex: 2, reverse: true, deadzonePct: 0 };
     channels[3] = { ...channels[3]!, source: 'axis', axisIndex: 3, reverse: false };
-    // Flight mode on a button by default (toggle two positions); the user can
-    // remap to a 3-position switch axis in the panel.
     channels[4] = { ...channels[4]!, source: 'button', buttonIndex: 0, buttonMode: 'toggle' };
   }
 
@@ -152,7 +154,6 @@ function shapeAxis(raw: number, cfg: ChannelConfig): number {
     if (Math.abs(v) <= dz) {
       v = 0;
     } else {
-      // Rescale the remaining travel so motion resumes smoothly past the dz.
       v = (v - Math.sign(v) * dz) / (1 - dz);
     }
   }
@@ -166,39 +167,117 @@ function shapeAxis(raw: number, cfg: ChannelConfig): number {
 
 /** Map a shaped -1..1 value to the channel's [min,max] PWM band. */
 function axisToPwm(shaped: number, cfg: ChannelConfig): number {
-  const t = (shaped + 1) / 2; // 0..1
+  const t = (shaped + 1) / 2;
   return Math.round(cfg.min + t * (cfg.max - cfg.min));
 }
 
-// =============================================================================
-// Persistence (localStorage — mapping is per-machine, like a controller setup)
-// =============================================================================
-
-const STORAGE_KEY = 'ardudeck.gamepad.config.v1';
-
-interface PersistedConfig {
-  channels: ChannelConfig[];
-  streamHz: number;
+function cloneChannels(channels: ChannelConfig[]): ChannelConfig[] {
+  return channels.map((c) => ({ ...c }));
 }
 
-function loadPersisted(): PersistedConfig | null {
+function normalizeChannels(channels: ChannelConfig[]): ChannelConfig[] {
+  const byChannel = new Map(channels.map((c) => [c.channel, c]));
+  return Array.from({ length: CHANNEL_COUNT }, (_, i) => {
+    const ch = i + 1;
+    const existing = byChannel.get(ch);
+    return existing ? { ...emptyChannel(ch), ...existing, channel: ch } : emptyChannel(ch);
+  });
+}
+
+// =============================================================================
+// Persistence
+// =============================================================================
+
+const LEGACY_STORAGE_KEY = 'ardudeck.gamepad.config.v1';
+const PROFILES_STORAGE_KEY = 'ardudeck.gamepad.profiles.v2';
+
+interface ProfilesFile {
+  profiles: JoystickMappingProfile[];
+  activeId: string | null;
+}
+
+function newProfileId(): string {
+  return `jp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function defaultProfileName(): string {
+  return `Mapping ${new Date().toLocaleString()}`;
+}
+
+function loadProfilesFile(): ProfilesFile {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as PersistedConfig;
-    if (!Array.isArray(parsed.channels) || parsed.channels.length === 0) return null;
-    return parsed;
+    const raw = localStorage.getItem(PROFILES_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as ProfilesFile;
+      if (Array.isArray(parsed.profiles)) {
+        return {
+          profiles: parsed.profiles.map((p) => ({
+            ...p,
+            channels: normalizeChannels(p.channels ?? []),
+            streamHz: p.streamHz ?? 25,
+          })),
+          activeId: parsed.activeId ?? null,
+        };
+      }
+    }
   } catch {
-    return null;
+    // fall through to migration
+  }
+
+  try {
+    const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw) as { channels?: ChannelConfig[]; streamHz?: number };
+      if (Array.isArray(legacy.channels) && legacy.channels.length > 0) {
+        const migrated: JoystickMappingProfile = {
+          id: newProfileId(),
+          name: 'Imported mapping',
+          channels: normalizeChannels(legacy.channels.map((c) => ({ ...c, label: c.label ?? '' }))),
+          streamHz: legacy.streamHz ?? 25,
+          updatedAt: Date.now(),
+        };
+        const file: ProfilesFile = { profiles: [migrated], activeId: migrated.id };
+        saveProfilesFile(file);
+        localStorage.removeItem(LEGACY_STORAGE_KEY);
+        return file;
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  const created: JoystickMappingProfile = {
+    id: newProfileId(),
+    name: 'Default',
+    channels: defaultChannels('plane'),
+    streamHz: 25,
+    updatedAt: Date.now(),
+  };
+  const file: ProfilesFile = { profiles: [created], activeId: created.id };
+  saveProfilesFile(file);
+  return file;
+}
+
+function saveProfilesFile(file: ProfilesFile): void {
+  try {
+    localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(file));
+  } catch {
+    // non-fatal
   }
 }
 
-function savePersisted(channels: ChannelConfig[], streamHz: number): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ channels, streamHz } satisfies PersistedConfig));
-  } catch {
-    // storage unavailable — non-fatal
-  }
+function persistDraft(channels: ChannelConfig[], streamHz: number, activeProfileId: string | null): void {
+  if (!activeProfileId) return;
+  const file = loadProfilesFile();
+  const idx = file.profiles.findIndex((p) => p.id === activeProfileId);
+  if (idx < 0) return;
+  file.profiles[idx] = {
+    ...file.profiles[idx]!,
+    channels: cloneChannels(channels),
+    streamHz,
+    updatedAt: Date.now(),
+  };
+  saveProfilesFile(file);
 }
 
 // =============================================================================
@@ -207,12 +286,16 @@ function savePersisted(channels: ChannelConfig[], streamHz: number): void {
 
 let rafHandle: number | null = null;
 let streamTimer: ReturnType<typeof setInterval> | null = null;
-// Toggle latches per channel index (for buttonMode = 'toggle').
 const toggleState = new Map<number, boolean>();
 const prevButtonPressed = new Map<number, boolean>();
-// UI is updated at a throttled rate to avoid 60fps re-renders.
 let lastUiUpdate = 0;
 const UI_UPDATE_MS = 50;
+
+const profilesFile = loadProfilesFile();
+const activeProfile =
+  profilesFile.profiles.find((p) => p.id === profilesFile.activeId) ??
+  profilesFile.profiles[0] ??
+  null;
 
 // =============================================================================
 // Store
@@ -230,7 +313,6 @@ export const useGamepadStore = create<GamepadState>((set, get) => {
     return out;
   }
 
-  /** Compute PWM for every channel from the selected gamepad's current state. */
   function computeChannels(): { values: number[]; rawAxes: number[]; rawButtons: boolean[] } {
     const { selectedIndex, channels } = get();
     const empty = { values: channels.map(() => 0), rawAxes: [], rawButtons: [] };
@@ -262,12 +344,11 @@ export const useGamepadStore = create<GamepadState>((set, get) => {
           const lo = cfg.reverse ? cfg.max : cfg.min;
           return on ? hi : lo;
         }
-        // momentary
         const hi = cfg.reverse ? cfg.min : cfg.max;
         const lo = cfg.reverse ? cfg.max : cfg.min;
         return pressed ? hi : lo;
       }
-      return 0; // 'none' → ignore channel on the FC
+      return 0;
     });
 
     return { values, rawAxes, rawButtons };
@@ -312,15 +393,28 @@ export const useGamepadStore = create<GamepadState>((set, get) => {
     }
   }
 
-  const persisted = loadPersisted();
-  const initialChannels = persisted?.channels ?? defaultChannels('plane');
-  const initialHz = persisted?.streamHz ?? 25;
+  function applyChannels(channels: ChannelConfig[], streamHz: number): void {
+    toggleState.clear();
+    prevButtonPressed.clear();
+    const normalized = normalizeChannels(channels);
+    set({
+      channels: normalized,
+      liveValues: normalized.map(() => 0),
+      streamHz,
+    });
+    if (get().enabled) startStreamTimer();
+  }
+
+  const initialChannels = activeProfile?.channels ?? defaultChannels('plane');
+  const initialHz = activeProfile?.streamHz ?? 25;
 
   return {
     devices: [],
     selectedIndex: null,
     enabled: false,
     channels: initialChannels,
+    profiles: profilesFile.profiles,
+    activeProfileId: activeProfile?.id ?? null,
     liveValues: initialChannels.map(() => 0),
     rawAxes: [],
     rawButtons: [],
@@ -330,7 +424,6 @@ export const useGamepadStore = create<GamepadState>((set, get) => {
     refreshDevices: () => {
       const devices = readDevices();
       const { selectedIndex } = get();
-      // Auto-select the first device if none chosen yet.
       const nextSelected =
         selectedIndex != null && devices.some((d) => d.index === selectedIndex)
           ? selectedIndex
@@ -346,7 +439,6 @@ export const useGamepadStore = create<GamepadState>((set, get) => {
 
     setEnabled: async (enabled) => {
       if (enabled) {
-        // Safety: never enable unless a device is selected.
         if (get().selectedIndex == null) {
           set({ streamError: 'No joystick selected' });
           return;
@@ -359,7 +451,7 @@ export const useGamepadStore = create<GamepadState>((set, get) => {
         try {
           await window.electronAPI.rcOverrideRelease();
         } catch {
-          // ignore — disconnect path will also release
+          // ignore
         }
       }
     },
@@ -367,24 +459,90 @@ export const useGamepadStore = create<GamepadState>((set, get) => {
     updateChannel: (channel, patch) => {
       set((s) => {
         const channels = s.channels.map((c) => (c.channel === channel ? { ...c, ...patch } : c));
-        savePersisted(channels, s.streamHz);
-        return { channels };
+        persistDraft(channels, s.streamHz, s.activeProfileId);
+        const profiles = loadProfilesFile().profiles;
+        return { channels, profiles };
       });
     },
 
     resetMapping: (preset = 'plane') => {
-      toggleState.clear();
-      prevButtonPressed.clear();
       const channels = defaultChannels(preset);
-      savePersisted(channels, get().streamHz);
-      set({ channels, liveValues: channels.map(() => 0) });
+      const { streamHz, activeProfileId } = get();
+      persistDraft(channels, streamHz, activeProfileId);
+      applyChannels(channels, streamHz);
+      set({ profiles: loadProfilesFile().profiles });
     },
 
     setStreamHz: (hz) => {
       const streamHz = Math.max(5, Math.min(60, Math.round(hz)));
-      savePersisted(get().channels, streamHz);
-      set({ streamHz });
+      const { channels, activeProfileId } = get();
+      persistDraft(channels, streamHz, activeProfileId);
+      set({ streamHz, profiles: loadProfilesFile().profiles });
       if (get().enabled) startStreamTimer();
+    },
+
+    loadProfile: (id) => {
+      const file = loadProfilesFile();
+      const profile = file.profiles.find((p) => p.id === id);
+      if (!profile) return;
+      file.activeId = id;
+      saveProfilesFile(file);
+      applyChannels(profile.channels, profile.streamHz);
+      set({ profiles: file.profiles, activeProfileId: id });
+    },
+
+    saveProfile: (name, id) => {
+      const state = get();
+      const file = loadProfilesFile();
+      const now = Date.now();
+      const channels = cloneChannels(state.channels);
+      const streamHz = state.streamHz;
+
+      if (id) {
+        const idx = file.profiles.findIndex((p) => p.id === id);
+        if (idx >= 0) {
+          const updated: JoystickMappingProfile = {
+            ...file.profiles[idx]!,
+            name: name?.trim() || file.profiles[idx]!.name,
+            channels,
+            streamHz,
+            updatedAt: now,
+          };
+          file.profiles[idx] = updated;
+          file.activeId = updated.id;
+          saveProfilesFile(file);
+          set({ profiles: file.profiles, activeProfileId: updated.id });
+          return updated;
+        }
+      }
+
+      const created: JoystickMappingProfile = {
+        id: newProfileId(),
+        name: name?.trim() || defaultProfileName(),
+        channels,
+        streamHz,
+        updatedAt: now,
+      };
+      file.profiles.push(created);
+      file.activeId = created.id;
+      saveProfilesFile(file);
+      set({ profiles: file.profiles, activeProfileId: created.id });
+      return created;
+    },
+
+    deleteProfile: (id) => {
+      const file = loadProfilesFile();
+      if (file.profiles.length <= 1) return;
+      file.profiles = file.profiles.filter((p) => p.id !== id);
+      if (file.activeId === id) {
+        file.activeId = file.profiles[0]?.id ?? null;
+      }
+      saveProfilesFile(file);
+      const next = file.profiles.find((p) => p.id === file.activeId);
+      if (next) {
+        applyChannels(next.channels, next.streamHz);
+      }
+      set({ profiles: file.profiles, activeProfileId: file.activeId });
     },
 
     startPolling: () => {
