@@ -192,7 +192,8 @@ export function openDetachedWindow(req: OpenDetachedRequest): string {
   if (req.props) params.set('props', JSON.stringify(req.props));
 
   const query = `?${params.toString()}`;
-  const devUrl = process.env['ELECTRON_RENDERER_URL'];
+  // Force IPv4 loopback to match the Vite dev server (pinned to 127.0.0.1).
+  const devUrl = process.env['ELECTRON_RENDERER_URL']?.replace('localhost', '127.0.0.1');
   if (devUrl) {
     win.loadURL(`${devUrl}/${query}`);
   } else {

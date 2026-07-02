@@ -110,7 +110,28 @@ function createWindow(): BrowserWindow {
 
   // Load the app
   if (isDev && process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL']);
+    // Force IPv4 loopback to match the Vite dev server (which we pin to
+    // 127.0.0.1). Avoids the localhost ::1/127.0.0.1 mismatch white screen.
+    const rendererUrl = process.env['ELECTRON_RENDERER_URL'].replace('localhost', '127.0.0.1');
+
+    // In dev, Electron can race ahead of the Vite dev server and hit
+    // ERR_CONNECTION_REFUSED, leaving a permanent white screen. Retry the load
+    // a few times until the server is accepting connections.
+    let retries = 0;
+    const maxRetries = 30;
+    const retryLoad = (_event: unknown, errorCode: number) => {
+      // -102 = ERR_CONNECTION_REFUSED, -105 = ERR_NAME_NOT_RESOLVED, -2 = ERR_FAILED
+      if ((errorCode === -102 || errorCode === -105 || errorCode === -2) && retries < maxRetries) {
+        retries += 1;
+        setTimeout(() => mainWindow.loadURL(rendererUrl), 300);
+      }
+    };
+    mainWindow.webContents.on('did-fail-load', retryLoad);
+    mainWindow.webContents.once('did-finish-load', () => {
+      mainWindow.webContents.removeListener('did-fail-load', retryLoad);
+    });
+
+    mainWindow.loadURL(rendererUrl);
   } else {
     mainWindow.loadFile(join(__dirname, '../renderer/index.html'));
   }

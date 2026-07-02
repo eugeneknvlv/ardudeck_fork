@@ -29,6 +29,14 @@ export default defineConfig({
   },
   renderer: {
     root: 'src/renderer',
+    // Pin the dev server to IPv4 loopback. With the default `localhost`, Node's
+    // DNS ordering can make Vite bind ::1 while Electron dials 127.0.0.1 (or vice
+    // versa), causing a permanent ERR_CONNECTION_REFUSED / white screen on start.
+    server: {
+      host: '127.0.0.1',
+      port: 5173,
+      strictPort: true,
+    },
     build: {
       target: 'esnext',
       rollupOptions: {
