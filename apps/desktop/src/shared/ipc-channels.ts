@@ -438,10 +438,21 @@ export const IPC_CHANNELS = {
   // RC Override streaming (continuous joystick control via RC_CHANNELS_OVERRIDE)
   RC_OVERRIDE_STREAM: 'rc-override:stream',
 
-  // Low-latency RTSP video via the mediamtx WebRTC sidecar
+  // GStreamer video — appsink → canvas (active); native HWND mode kept in native-video-controller.ts
   VIDEO_START: 'video:start',
   VIDEO_STOP: 'video:stop',
   VIDEO_STATUS: 'video:status',
+  VIDEO_FRAME: 'video:frame',
+  VIDEO_STREAM_END: 'video:stream-end',
+  VIDEO_PANEL_ATTACH: 'video:panel-attach',
+  VIDEO_PANEL_DETACH: 'video:panel-detach',
+  VIDEO_SET_DELIVERY: 'video:set-delivery',
+  VIDEO_SET_BOUNDS: 'video:set-bounds',
+  VIDEO_CONFIG_LIST: 'video:config-list',
+  VIDEO_CONFIG_GET_ACTIVE: 'video:config-get-active',
+  VIDEO_CONFIG_SAVE: 'video:config-save',
+  VIDEO_CONFIG_DELETE: 'video:config-delete',
+  VIDEO_CONFIG_SET_ACTIVE: 'video:config-set-active',
 
   // Mission Library (offline storage)
   MISSION_LIBRARY_LIST: 'mission-library:list',

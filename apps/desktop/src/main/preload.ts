@@ -213,14 +213,55 @@ const api = {
   rcOverrideStream: (channels: number[]): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.RC_OVERRIDE_STREAM, { channels }),
 
-  // Low-latency RTSP video (mediamtx WebRTC sidecar). videoStart returns the
-  // local WHEP URL the renderer connects to with a WebRTC PeerConnection.
-  videoStart: (rtspUrl: string): Promise<{ success: boolean; whepUrl?: string; error?: string }> =>
-    ipcRenderer.invoke(IPC_CHANNELS.VIDEO_START, rtspUrl),
+  // GStreamer video — appsink frames rendered on a canvas inside the panel.
+  videoStart: (pipeline: string): Promise<{ success: boolean; error?: string }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.VIDEO_START, { pipeline }),
+  videoOnFrame: (
+    callback: (frame: { width: number; height: number; data: ArrayBuffer } | null) => void,
+  ): (() => void) => {
+    const handler = (
+      _event: unknown,
+      frame: { width: number; height: number; data: Uint8Array } | null,
+    ) => {
+      if (!frame) {
+        callback(null);
+        return;
+      }
+      const copy = new Uint8Array(frame.data).buffer;
+      callback({ width: frame.width, height: frame.height, data: copy });
+    };
+    ipcRenderer.on(IPC_CHANNELS.VIDEO_FRAME, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.VIDEO_FRAME, handler);
+  },
+  videoOnStreamEnd: (callback: (error: string | null) => void): (() => void) => {
+    const handler = (_event: unknown, payload: { error: string | null }) => {
+      callback(payload.error);
+    };
+    ipcRenderer.on(IPC_CHANNELS.VIDEO_STREAM_END, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.VIDEO_STREAM_END, handler);
+  },
+  videoPanelAttach: (): Promise<{ success: boolean }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.VIDEO_PANEL_ATTACH),
+  videoPanelDetach: (): Promise<{ success: boolean }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.VIDEO_PANEL_DETACH),
+  videoSetDelivery: (enabled: boolean): Promise<{ success: boolean }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.VIDEO_SET_DELIVERY, enabled),
+  videoSetBounds: (_bounds: { x: number; y: number; width: number; height: number }): Promise<{ success: boolean }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.VIDEO_SET_BOUNDS),
   videoStop: (): Promise<{ success: boolean }> =>
     ipcRenderer.invoke(IPC_CHANNELS.VIDEO_STOP),
-  videoStatus: (): Promise<{ running: boolean; rtspUrl: string | null; whepUrl: string | null }> =>
+  videoStatus: (): Promise<{ running: boolean; pipeline: string | null; gstreamerAvailable: boolean }> =>
     ipcRenderer.invoke(IPC_CHANNELS.VIDEO_STATUS),
+  videoConfigList: (): Promise<Array<{ id: string; name: string; pipeline: string; updatedAt: number }>> =>
+    ipcRenderer.invoke(IPC_CHANNELS.VIDEO_CONFIG_LIST),
+  videoConfigGetActive: (): Promise<string | null> =>
+    ipcRenderer.invoke(IPC_CHANNELS.VIDEO_CONFIG_GET_ACTIVE),
+  videoConfigSave: (input: { id?: string; name?: string; pipeline: string }): Promise<{ id: string; name: string; pipeline: string; updatedAt: number }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.VIDEO_CONFIG_SAVE, input),
+  videoConfigDelete: (id: string): Promise<{ success: boolean }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.VIDEO_CONFIG_DELETE, id),
+  videoConfigSetActive: (id: string | null): Promise<{ success: boolean }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.VIDEO_CONFIG_SET_ACTIVE, id),
 
   // MAVLink Signing
   signingSetKey: (passphrase: string): Promise<{ success: boolean; error?: string }> =>
