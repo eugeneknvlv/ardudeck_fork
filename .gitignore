@@ -102,3 +102,7 @@ inav-configurator
 
 # Dev-only test driver discovery file
 .ardudeck-mcp.json
+
+# MediaMTX sertificates
+auto.crt
+auto.key
