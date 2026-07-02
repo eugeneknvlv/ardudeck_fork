@@ -1,47 +1,32 @@
 /**
- * Video Store
- *
- * Holds the RTSP source URL (persisted) and high-level streaming state for the
- * low-latency video panel. The actual WebRTC PeerConnection lives in the panel
- * because it's bound to a <video> DOM element; this store just keeps the URL
- * and status so they survive panel remounts.
+ * Video panel state — pipeline playback status (settings live in saved configs).
  */
 
 import { create } from 'zustand';
 
-const STORAGE_KEY = 'ardudeck.video.rtspUrl';
-
-function loadUrl(): string {
-  try {
-    return localStorage.getItem(STORAGE_KEY) ?? '';
-  } catch {
-    return '';
-  }
-}
-
-export type VideoConnState = 'idle' | 'starting' | 'connecting' | 'playing' | 'error';
+export type VideoConnState = 'idle' | 'starting' | 'playing' | 'error';
 
 interface VideoStoreState {
-  rtspUrl: string;
   connState: VideoConnState;
   error: string | null;
-  setRtspUrl: (url: string) => void;
+  activePipeline: string | null;
   setConnState: (s: VideoConnState) => void;
   setError: (e: string | null) => void;
+  setActivePipeline: (p: string | null) => void;
 }
 
 export const useVideoStore = create<VideoStoreState>((set) => ({
-  rtspUrl: loadUrl(),
   connState: 'idle',
   error: null,
-  setRtspUrl: (url) => {
-    try {
-      localStorage.setItem(STORAGE_KEY, url);
-    } catch {
-      // storage unavailable — non-fatal
-    }
-    set({ rtspUrl: url });
-  },
+  activePipeline: null,
   setConnState: (connState) => set({ connState }),
   setError: (error) => set({ error }),
+  setActivePipeline: (activePipeline) => set({ activePipeline }),
 }));
+
+export type VideoPipelineConfig = {
+  id: string;
+  name: string;
+  pipeline: string;
+  updatedAt: number;
+};
