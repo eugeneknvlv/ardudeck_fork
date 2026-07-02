@@ -4,9 +4,18 @@
  * Drive an ArduPilot vehicle from a USB game controller via RC_CHANNELS_OVERRIDE.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Trash2 } from 'lucide-react';
-import { useGamepadStore, type ChannelConfig } from '../../stores/gamepad-store';
+import {
+  useGamepadStore,
+  type ChannelConfig,
+  getRcChannelCalibration,
+  resolveGamepadInput,
+  canStartJoystickOverride,
+  areRcParamsReadyForJoystick,
+  hasMappedJoystickChannels,
+  JOYSTICK_PARAMS_WAIT_MESSAGE,
+} from '../../stores/gamepad-store';
 import { useConnectionStore } from '../../stores/connection-store';
 import { useTelemetryStore } from '../../stores/telemetry-store';
 import { PanelContainer, SectionTitle } from './panel-utils';
@@ -25,27 +34,37 @@ const selectClass =
 const inputClass =
   'bg-surface-input border border-subtle rounded px-1 py-0.5 text-[10px] font-mono text-content';
 
+const RAW_INPUT_COLLAPSED_COUNT = 16;
+
 // =============================================================================
-// Channel row — mapping beside live bar
+// Channel row — PWM bar left, mapping settings right
 // =============================================================================
 
 function ChannelRow({
   cfg,
   pwm,
   active,
-  rawAxes,
-  rawButtons,
+  axisCount,
+  inputCount,
+  fcConnected,
 }: {
   cfg: ChannelConfig;
   pwm: number;
   active: boolean;
-  rawAxes: number[];
-  rawButtons: boolean[];
+  axisCount: number;
+  inputCount: number;
+  fcConnected: boolean;
 }) {
   const updateChannel = useGamepadStore((s) => s.updateChannel);
+  const cal = getRcChannelCalibration(cfg.channel, fcConnected);
 
   const isIgnored = pwm === 0;
-  const pct = isIgnored ? 0 : Math.max(0, Math.min(100, ((pwm - 1000) / 1000) * 100));
+  const span = cal.max - cal.min;
+  const pct = isIgnored || span <= 0 ? 0 : Math.max(0, Math.min(100, ((pwm - cal.min) / span) * 100));
+
+  const resolved =
+    cfg.inputIndex != null ? resolveGamepadInput(cfg.inputIndex, axisCount) : null;
+  const isButton = resolved?.kind === 'button';
 
   return (
     <div className="rounded-lg border border-subtle bg-surface/60 p-2 space-y-1.5">
@@ -62,108 +81,7 @@ function ChannelRow({
       </div>
 
       <div className="flex items-center gap-2 flex-wrap">
-        <select
-          value={cfg.source}
-          onChange={(e) => updateChannel(cfg.channel, { source: e.target.value as ChannelConfig['source'] })}
-          className={selectClass}
-        >
-          <option value="none">—</option>
-          <option value="axis">Axis</option>
-          <option value="button">Btn</option>
-        </select>
-
-        {cfg.source === 'axis' && (
-          <>
-            <select
-              value={cfg.axisIndex}
-              onChange={(e) => updateChannel(cfg.channel, { axisIndex: num(e.target.value, 0) })}
-              className={selectClass}
-            >
-              {rawAxes.map((_, i) => (
-                <option key={i} value={i}>A{i}</option>
-              ))}
-              {rawAxes.length === 0 && <option value={cfg.axisIndex}>A{cfg.axisIndex}</option>}
-            </select>
-            <label className="flex items-center gap-1 text-[10px] text-content-secondary">
-              <input
-                type="checkbox"
-                checked={cfg.reverse}
-                onChange={(e) => updateChannel(cfg.channel, { reverse: e.target.checked })}
-              />
-              Rev
-            </label>
-            <label className="text-[10px] text-content-secondary flex items-center gap-0.5">
-              DZ
-              <input
-                type="number" min={0} max={50} value={cfg.deadzonePct}
-                onChange={(e) => updateChannel(cfg.channel, { deadzonePct: num(e.target.value, 0) })}
-                className={`w-9 ${inputClass}`}
-              />
-            </label>
-            <label className="text-[10px] text-content-secondary flex items-center gap-0.5">
-              Expo
-              <input
-                type="number" min={0} max={100} value={cfg.expoPct}
-                onChange={(e) => updateChannel(cfg.channel, { expoPct: num(e.target.value, 0) })}
-                className={`w-9 ${inputClass}`}
-              />
-            </label>
-          </>
-        )}
-
-        {cfg.source === 'button' && (
-          <>
-            <select
-              value={cfg.buttonIndex}
-              onChange={(e) => updateChannel(cfg.channel, { buttonIndex: num(e.target.value, 0) })}
-              className={selectClass}
-            >
-              {rawButtons.map((_, i) => (
-                <option key={i} value={i}>B{i}</option>
-              ))}
-              {rawButtons.length === 0 && <option value={cfg.buttonIndex}>B{cfg.buttonIndex}</option>}
-            </select>
-            <select
-              value={cfg.buttonMode}
-              onChange={(e) => updateChannel(cfg.channel, { buttonMode: e.target.value as ChannelConfig['buttonMode'] })}
-              className={selectClass}
-            >
-              <option value="toggle">Toggle</option>
-              <option value="momentary">Hold</option>
-            </select>
-            <label className="flex items-center gap-1 text-[10px] text-content-secondary">
-              <input
-                type="checkbox"
-                checked={cfg.reverse}
-                onChange={(e) => updateChannel(cfg.channel, { reverse: e.target.checked })}
-              />
-              Rev
-            </label>
-          </>
-        )}
-
-        {cfg.source !== 'none' && (
-          <>
-            <label className="text-[10px] text-content-secondary flex items-center gap-0.5">
-              Min
-              <input
-                type="number" min={800} max={2200} value={cfg.min}
-                onChange={(e) => updateChannel(cfg.channel, { min: num(e.target.value, 1000) })}
-                className={`w-12 ${inputClass}`}
-              />
-            </label>
-            <label className="text-[10px] text-content-secondary flex items-center gap-0.5">
-              Max
-              <input
-                type="number" min={800} max={2200} value={cfg.max}
-                onChange={(e) => updateChannel(cfg.channel, { max: num(e.target.value, 2000) })}
-                className={`w-12 ${inputClass}`}
-              />
-            </label>
-          </>
-        )}
-
-        <div className="flex items-center gap-2 flex-1 min-w-[120px] ml-auto">
+        <div className="flex items-center gap-2 flex-1 min-w-[120px]">
           <div className="relative flex-1 h-3 rounded bg-surface-base border border-subtle overflow-hidden">
             {!isIgnored && (
               <div
@@ -177,21 +95,85 @@ function ChannelRow({
             {isIgnored ? '—' : pwm}
           </span>
         </div>
+
+        <div className="flex items-center gap-2 flex-wrap ml-auto">
+          <select
+            value={cfg.inputIndex ?? ''}
+            onChange={(e) => {
+              const v = e.target.value;
+              updateChannel(cfg.channel, { inputIndex: v === '' ? null : num(v, 0) });
+            }}
+            className={selectClass}
+          >
+            <option value="">—</option>
+            {Array.from({ length: inputCount }, (_, i) => (
+              <option key={i} value={i}>CH{i + 1}</option>
+            ))}
+          </select>
+
+          {isButton && (
+            <select
+              value={cfg.buttonMode}
+              onChange={(e) =>
+                updateChannel(cfg.channel, { buttonMode: e.target.value as ChannelConfig['buttonMode'] })
+              }
+              className={selectClass}
+            >
+              <option value="toggle">Toggle</option>
+              <option value="momentary">Hold</option>
+            </select>
+          )}
+
+          {!isButton && cfg.inputIndex != null && (
+            <label className="text-[10px] text-content-secondary flex items-center gap-0.5">
+              Expo
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={cfg.expoPct}
+                onChange={(e) => updateChannel(cfg.channel, { expoPct: num(e.target.value, 0) })}
+                className={`w-9 ${inputClass}`}
+              />
+            </label>
+          )}
+
+          {cfg.inputIndex != null && (
+            <label className="flex items-center gap-1 text-[10px] text-content-secondary">
+              <input
+                type="checkbox"
+                checked={cfg.reverse}
+                onChange={(e) => updateChannel(cfg.channel, { reverse: e.target.checked })}
+              />
+              Rev
+            </label>
+          )}
+        </div>
       </div>
     </div>
   );
 }
 
-function RawAxisRow({ index, value }: { index: number; value: number }) {
-  const pct = ((value + 1) / 2) * 100;
+function RawInputRow({
+  index,
+  value,
+  isButton,
+}: {
+  index: number;
+  value: number;
+  isButton: boolean;
+}) {
+  const pct = isButton ? (value > 0.5 ? 100 : 0) : ((value + 1) / 2) * 100;
   return (
     <div className="flex items-center gap-2">
-      <span className="w-10 shrink-0 text-[10px] text-content-tertiary font-mono">A{index}</span>
+      <span className="w-10 shrink-0 text-[10px] text-content-tertiary font-mono">CH{index + 1}</span>
       <div className="relative flex-1 h-2 rounded bg-surface-base border border-subtle overflow-hidden">
         <div className="absolute inset-y-0 left-0 bg-emerald-500/70" style={{ width: `${pct}%` }} />
-        <div className="absolute inset-y-0 left-1/2 w-px bg-border" />
+        {!isButton && <div className="absolute inset-y-0 left-1/2 w-px bg-border" />}
       </div>
-      <span className="w-12 shrink-0 text-right font-mono text-[10px] text-content-secondary">{value.toFixed(2)}</span>
+      <span className="w-12 shrink-0 text-right font-mono text-[10px] text-content-secondary">
+        {isButton ? (value > 0.5 ? '1' : '0') : value.toFixed(2)}
+      </span>
     </div>
   );
 }
@@ -219,6 +201,7 @@ export function JoystickPanel() {
     resetMapping,
     setStreamHz,
     loadProfile,
+    createNewProfile,
     saveProfile,
     deleteProfile,
     startPolling,
@@ -227,13 +210,37 @@ export function JoystickPanel() {
 
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [draftProfileName, setDraftProfileName] = useState('');
+  const [rawInputExpanded, setRawInputExpanded] = useState(false);
 
   const connectionState = useConnectionStore((s) => s.connectionState);
   const isConnected = connectionState?.isConnected ?? false;
   const isMavlink = connectionState?.protocol === 'mavlink';
+  const fcConnected = isConnected && isMavlink;
   const armed = useTelemetryStore((s) => s.flight.armed);
 
+  const rcParamsReady = areRcParamsReadyForJoystick(fcConnected);
+  const mappingReady = hasMappedJoystickChannels(channels);
+  const overrideGate = canStartJoystickOverride({
+    selectedIndex,
+    channels,
+    fcConnected,
+  });
+  const canEnable = overrideGate.ok;
+
   const activeProfile = profiles.find((p) => p.id === activeProfileId);
+  const inputCount = rawAxes.length + rawButtons.length;
+
+  const rawInputs = useMemo(() => {
+    const inputs: { value: number; isButton: boolean }[] = [];
+    rawAxes.forEach((v) => inputs.push({ value: v, isButton: false }));
+    rawButtons.forEach((v) => inputs.push({ value: v ? 1 : 0, isButton: true }));
+    return inputs;
+  }, [rawAxes, rawButtons]);
+
+  const visibleRawInputs = rawInputExpanded
+    ? rawInputs
+    : rawInputs.slice(0, RAW_INPUT_COLLAPSED_COUNT);
+  const hiddenRawCount = Math.max(0, rawInputs.length - RAW_INPUT_COLLAPSED_COUNT);
 
   useEffect(() => {
     startPolling();
@@ -248,12 +255,10 @@ export function JoystickPanel() {
   }, [startPolling, stopPolling, refreshDevices]);
 
   useEffect(() => {
-    if (enabled && (!isConnected || !isMavlink)) {
+    if (enabled && !canEnable) {
       void setEnabled(false);
     }
-  }, [enabled, isConnected, isMavlink, setEnabled]);
-
-  const canEnable = isConnected && isMavlink && selectedIndex != null;
+  }, [enabled, canEnable, setEnabled]);
 
   const openSaveAs = () => {
     setDraftProfileName('');
@@ -263,6 +268,14 @@ export function JoystickPanel() {
   const handleSaveAs = () => {
     saveProfile(draftProfileName.trim() || undefined);
     setSaveDialogOpen(false);
+  };
+
+  const handleSave = () => {
+    if (activeProfileId) {
+      saveProfile(activeProfile?.name, activeProfileId);
+    } else {
+      openSaveAs();
+    }
   };
 
   return (
@@ -324,6 +337,14 @@ export function JoystickPanel() {
         {isConnected && !isMavlink && (
           <p className="text-[11px] text-amber-400">Joystick override requires a MAVLink connection.</p>
         )}
+        {fcConnected && selectedIndex != null && !rcParamsReady && (
+          <p className="text-[11px] text-amber-400">{JOYSTICK_PARAMS_WAIT_MESSAGE}</p>
+        )}
+        {fcConnected && selectedIndex != null && rcParamsReady && !mappingReady && (
+          <p className="text-[11px] text-amber-400">
+            Назначьте хотя бы один канал пульта (CH…) в списке RC ниже.
+          </p>
+        )}
         {streamError && (
           <p className="text-[11px] text-red-400">Stream error: {streamError}</p>
         )}
@@ -337,16 +358,10 @@ export function JoystickPanel() {
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <SectionTitle>Channels</SectionTitle>
-            <div className="flex gap-1 flex-wrap justify-end">
-              <button
-                onClick={() => resetMapping('plane')}
-                className="text-[10px] px-2 py-1 rounded bg-surface border border-subtle hover:border-default text-content-secondary hover:text-content"
-              >Plane</button>
-              <button
-                onClick={() => resetMapping('empty')}
-                className="text-[10px] px-2 py-1 rounded bg-surface border border-subtle hover:border-default text-content-secondary hover:text-content"
-              >Clear</button>
-            </div>
+            <button
+              onClick={() => resetMapping('empty')}
+              className="text-[10px] px-2 py-1 rounded bg-surface border border-subtle hover:border-default text-content-secondary hover:text-content"
+            >Clear</button>
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap">
@@ -357,16 +372,25 @@ export function JoystickPanel() {
               }}
               className="flex-1 min-w-[120px] text-[11px] bg-surface-input border border-subtle rounded px-2 py-1 text-content"
             >
-              {profiles.length === 0 && <option value="">No saved mappings</option>}
+              {!activeProfileId && (
+                <option value="">Новый маппинг (не сохранён)</option>
+              )}
               {profiles.map((p) => (
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
             </select>
             <button
               type="button"
-              onClick={() => activeProfileId && saveProfile(activeProfile?.name, activeProfileId)}
-              disabled={!activeProfileId}
-              className="text-[10px] px-2 py-1 rounded bg-surface border border-subtle hover:border-default text-content-secondary hover:text-content disabled:opacity-40"
+              onClick={createNewProfile}
+              className="text-[10px] px-2 py-1 rounded bg-surface border border-subtle hover:border-default text-content-secondary hover:text-content"
+              title="Создать новый маппинг"
+            >
+              Новый
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              className="text-[10px] px-2 py-1 rounded bg-surface border border-subtle hover:border-default text-content-secondary hover:text-content"
               title="Save changes to current mapping"
             >
               Save
@@ -396,9 +420,10 @@ export function JoystickPanel() {
                 key={c.channel}
                 cfg={c}
                 pwm={liveValues[i] ?? 0}
-                active={enabled && c.source !== 'none'}
-                rawAxes={rawAxes}
-                rawButtons={rawButtons}
+                active={enabled && c.inputIndex != null}
+                axisCount={rawAxes.length}
+                inputCount={inputCount}
+                fcConnected={fcConnected}
               />
             ))}
           </div>
@@ -414,26 +439,25 @@ export function JoystickPanel() {
           <span className="w-12 text-right text-[11px] font-mono text-content">{streamHz} Hz</span>
         </div>
 
-        {selectedIndex != null && (rawAxes.length > 0 || rawButtons.length > 0) && (
+        {selectedIndex != null && rawInputs.length > 0 && (
           <div>
             <SectionTitle>Raw Input</SectionTitle>
-            <div className="space-y-1 mb-2">
-              {rawAxes.map((v, i) => (
-                <RawAxisRow key={i} index={i} value={v} />
+            <div className="space-y-1">
+              {visibleRawInputs.map((input, i) => (
+                <RawInputRow key={i} index={i} value={input.value} isButton={input.isButton} />
               ))}
             </div>
-            <div className="flex flex-wrap gap-1">
-              {rawButtons.map((pressed, i) => (
-                <span
-                  key={i}
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
-                    pressed ? 'bg-blue-500/30 border-blue-500/50 text-blue-200' : 'bg-surface-base border-subtle text-content-tertiary'
-                  }`}
-                >
-                  B{i}
-                </span>
-              ))}
-            </div>
+            {hiddenRawCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setRawInputExpanded((v) => !v)}
+                className="mt-1.5 text-[10px] text-content-secondary hover:text-content"
+              >
+                {rawInputExpanded
+                  ? 'Свернуть'
+                  : `Показать ещё ${hiddenRawCount} канал${hiddenRawCount === 1 ? '' : hiddenRawCount < 5 ? 'а' : 'ов'}`}
+              </button>
+            )}
           </div>
         )}
 
