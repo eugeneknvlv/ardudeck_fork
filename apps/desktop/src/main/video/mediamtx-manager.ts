@@ -20,7 +20,16 @@ import { join } from 'node:path';
 // is never exposed on the network.
 const WEBRTC_PORT = 8889;
 const WEBRTC_UDP_PORT = 8189;
+const WEBRTC_TCP_PORT = 8190;
+const RTSP_PORT = 8554;
 const PATH_NAME = 'cam';
+
+/**
+ * - `pull`: MediaMTX itself pulls the camera RTSP URL (direct, lowest setup).
+ * - `publish`: MediaMTX exposes a local RTSP server and waits for an external
+ *   publisher (the GStreamer sidecar) to push a cleaned-up stream into it.
+ */
+export type MediaMtxSourceMode = 'pull' | 'publish';
 
 export interface VideoStartResult {
   success: boolean;
@@ -70,44 +79,62 @@ class MediaMtxManager {
     return `http://127.0.0.1:${WEBRTC_PORT}/${PATH_NAME}/whep`;
   }
 
+  /** Local TCP port of the RTSP server (only opened in `publish` mode). */
+  get rtspPort(): number {
+    return RTSP_PORT;
+  }
+
+  /** RTSP URL the GStreamer sidecar publishes the cleaned-up stream to. */
+  rtspPublishUrl(): string {
+    return `rtsp://127.0.0.1:${RTSP_PORT}/${PATH_NAME}`;
+  }
+
   /**
-   * Generate a minimal mediamtx config: everything off except a localhost-only
-   * WebRTC server and a single on-demand path that pulls the given RTSP URL
-   * over TCP (most reliable for IP links).
+   * Generate a minimal mediamtx config. Everything is off except a
+   * localhost-only WebRTC server plus, depending on `mode`, either a path that
+   * pulls the camera RTSP directly (`pull`) or a local RTSP server that an
+   * external publisher feeds (`publish`).
    */
-  private writeConfig(rtspUrl: string): string {
+  private writeConfig(rtspUrl: string, mode: MediaMtxSourceMode): string {
     // Escape backslashes/quotes defensively; RTSP URLs shouldn't contain them
     // but a user could paste anything.
     const safeUrl = rtspUrl.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-    const yaml = [
+
+    const lines = [
       'logLevel: info',
       'logDestinations: [stdout]',
       'api: false',
       'metrics: false',
       'pprof: false',
       'playback: false',
-      'rtsp: false',
+      // RTSP server is only needed when an external sidecar publishes into us.
+      mode === 'publish' ? 'rtsp: true' : 'rtsp: false',
+      ...(mode === 'publish' ? [`rtspAddress: 127.0.0.1:${RTSP_PORT}`] : []),
       'rtmp: false',
       'hls: false',
       'srt: false',
       'webrtc: true',
       `webrtcAddress: 127.0.0.1:${WEBRTC_PORT}`,
       'webrtcEncryption: false',
-      `webrtcLocalUDPAddress: 127.0.0.1:${WEBRTC_UDP_PORT}`,
-      'webrtcLocalTCPAddress: ""',
+      `webrtcLocalUDPAddress: :${WEBRTC_UDP_PORT}`,
+      `webrtcLocalTCPAddress: :${WEBRTC_TCP_PORT}`,
       'webrtcIPsFromInterfaces: false',
-      'webrtcAdditionalHosts: [127.0.0.1]',
+      'webrtcAdditionalHosts: [127.0.0.1, localhost]',
       'webrtcICEServers2: []',
       'paths:',
       `  ${PATH_NAME}:`,
-      `    source: "${safeUrl}"`,
-      '    rtspTransport: tcp',
-      '    sourceOnDemand: false',
+      ...(mode === 'publish'
+        ? ['    source: publisher']
+        : [
+            `    source: "${safeUrl}"`,
+            '    rtspTransport: tcp',
+            '    sourceOnDemand: false',
+          ]),
       '',
-    ].join('\n');
+    ];
 
     const configPath = join(this.configDir, 'mediamtx-runtime.yml');
-    writeFileSync(configPath, yaml, 'utf8');
+    writeFileSync(configPath, lines.join('\n'), 'utf8');
     return configPath;
   }
 
@@ -123,18 +150,14 @@ class MediaMtxManager {
     };
   }
 
-  start(rtspUrl: string): VideoStartResult {
+  start(rtspUrl: string, mode: MediaMtxSourceMode = 'pull'): VideoStartResult {
     const url = rtspUrl.trim();
     if (!url) {
       return { success: false, error: 'Empty RTSP URL' };
     }
 
-    // Already streaming this exact URL — reuse the running sidecar.
-    if (this.isRunning() && this.currentUrl === url) {
-      return { success: true, whepUrl: this.whepUrl() };
-    }
-
-    // Different URL (or dead process): restart cleanly.
+    // Always restart cleanly: the orchestrator decides reuse, and the config
+    // differs by mode so a stale process can't be silently reused.
     this.stop();
 
     const binary = this.getBinaryPath();
@@ -147,7 +170,7 @@ class MediaMtxManager {
 
     let configPath: string;
     try {
-      configPath = this.writeConfig(url);
+      configPath = this.writeConfig(url, mode);
     } catch (err) {
       return { success: false, error: `Failed to write config: ${err instanceof Error ? err.message : err}` };
     }
