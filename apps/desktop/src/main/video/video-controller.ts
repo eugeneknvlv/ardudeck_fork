@@ -16,16 +16,42 @@ export interface VideoStatus {
   running: boolean;
   pipeline: string | null;
   gstreamerAvailable: boolean;
+  reconnecting: boolean;
 }
+
+const RECONNECT_BASE_MS = 1000;
+const RECONNECT_MAX_MS = 5000;
 
 class VideoController {
   private readonly pump = new VideoFramePump();
   private currentPipeline: string | null = null;
   private windowDeliver = true;
   private panelDeliver = true;
+  private intentionalStop = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
+  private activeWin: BrowserWindow | null = null;
+  private isReconnecting = false;
 
   private syncDeliver(): void {
     this.pump.setDeliver(this.windowDeliver && this.panelDeliver);
+  }
+
+  private clearReconnect(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.reconnectAttempt = 0;
+    if (this.isReconnecting) {
+      this.isReconnecting = false;
+      this.notifyReconnecting(null, false);
+    }
+  }
+
+  private notifyReconnecting(subscriber: WebContents | null, active: boolean): void {
+    if (!subscriber || subscriber.isDestroyed()) return;
+    subscriber.send(IPC_CHANNELS.VIDEO_RECONNECTING, { active });
   }
 
   bindWindow(win: BrowserWindow): void {
@@ -57,6 +83,74 @@ class VideoController {
     this.syncDeliver();
   }
 
+  private async runPipeline(win: BrowserWindow, pipeline: string): Promise<VideoStartResult> {
+    const subscriber = win.webContents;
+
+    const gst = await gstreamerAppsinkManager.start(pipeline, {
+      onFrame: (frame) => {
+        if (this.isReconnecting) {
+          this.isReconnecting = false;
+          this.reconnectAttempt = 0;
+          this.notifyReconnecting(subscriber, false);
+        }
+        this.pump.push(frame);
+      },
+      onEnded: (error) => {
+        if (subscriber.isDestroyed()) return;
+        if (this.intentionalStop || !this.currentPipeline) return;
+        console.warn('[video] GStreamer sidecar ended, scheduling reconnect:', error ?? '(no error)');
+        this.scheduleReconnect(win, subscriber);
+      },
+    });
+
+    if (!gst.success) {
+      return gst;
+    }
+
+    this.pump.setSubscriber(subscriber);
+    this.syncDeliver();
+    return { success: true };
+  }
+
+  private scheduleReconnect(win: BrowserWindow, subscriber: WebContents): void {
+    if (this.reconnectTimer || this.intentionalStop || !this.currentPipeline) return;
+
+    this.isReconnecting = true;
+    this.reconnectAttempt += 1;
+    this.notifyReconnecting(subscriber, true);
+
+    const delay = Math.min(
+      RECONNECT_MAX_MS,
+      RECONNECT_BASE_MS * Math.min(this.reconnectAttempt, 5),
+    );
+
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.tryReconnect(win);
+    }, delay);
+  }
+
+  private async tryReconnect(win: BrowserWindow): Promise<void> {
+    if (this.intentionalStop || !this.currentPipeline || win.isDestroyed()) {
+      this.clearReconnect();
+      return;
+    }
+
+    const pipeline = this.currentPipeline;
+    this.stopPipeline();
+
+    const result = await this.runPipeline(win, pipeline);
+    if (result.success) {
+      return;
+    }
+
+    console.warn('[video] reconnect failed:', result.error);
+    const subscriber = win.webContents;
+    if (!subscriber.isDestroyed()) {
+      this.scheduleReconnect(win, subscriber);
+    }
+  }
+
   async start(win: BrowserWindow, pipeline: string): Promise<VideoStartResult> {
     const trimmed = pipeline.trim();
     if (!trimmed) return { success: false, error: 'Empty pipeline' };
@@ -68,32 +162,29 @@ class VideoController {
       };
     }
 
+    this.intentionalStop = false;
+    this.clearReconnect();
+    this.activeWin = win;
     this.stopPipeline();
+    this.pump.clear();
 
-    const subscriber = win.webContents;
-    const gst = await gstreamerAppsinkManager.start(trimmed, {
-      onFrame: (frame) => this.pump.push(frame),
-      onEnded: (error) => {
-        if (subscriber.isDestroyed()) return;
-        subscriber.send(IPC_CHANNELS.VIDEO_STREAM_END, { error: error ?? null });
-      },
-    });
-
-    if (!gst.success) {
-      return { success: false, error: gst.error ?? 'Failed to start GStreamer' };
+    const result = await this.runPipeline(win, trimmed);
+    if (result.success) {
+      this.currentPipeline = trimmed;
+    } else {
+      this.currentPipeline = null;
     }
-
-    this.pump.setSubscriber(subscriber);
-    this.syncDeliver();
-    this.currentPipeline = trimmed;
-    return { success: true };
+    return result;
   }
 
   /** Stop playback (user action or app shutdown). */
   stop(): void {
+    this.intentionalStop = true;
+    this.clearReconnect();
     this.stopPipeline();
     this.pump.clear();
     this.currentPipeline = null;
+    this.activeWin = null;
   }
 
   private stopPipeline(): void {
@@ -105,6 +196,7 @@ class VideoController {
       running: gstreamerAppsinkManager.isRunning(),
       pipeline: this.currentPipeline,
       gstreamerAvailable: gstreamerAppsinkManager.isAvailable(),
+      reconnecting: this.isReconnecting,
     };
   }
 }

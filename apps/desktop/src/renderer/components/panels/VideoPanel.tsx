@@ -46,9 +46,11 @@ export function VideoPanel() {
   const [configs, setConfigs] = useState<VideoPipelineConfig[]>([]);
   const [draftPipeline, setDraftPipeline] = useState('');
   const [draftName, setDraftName] = useState('');
+  const [reconnecting, setReconnecting] = useState(false);
 
   const stop = useCallback(async () => {
     try { await window.electronAPI.videoStop(); } catch { /* ignore */ }
+    setReconnecting(false);
     setConnState('idle');
     setActivePipeline(null);
     clear();
@@ -97,13 +99,19 @@ export function VideoPanel() {
       pushFrame(frame);
     });
     const unsubscribeEnd = window.electronAPI.videoOnStreamEnd((streamError) => {
+      setReconnecting(false);
       setConnState('error');
       setActivePipeline(null);
       setError(streamError ?? 'Видеопоток завершился');
     });
+    const unsubscribeReconnect = window.electronAPI.videoOnReconnecting((active) => {
+      setReconnecting(active);
+      if (active) setError(null);
+    });
     return () => {
       unsubscribeFrame();
       unsubscribeEnd();
+      unsubscribeReconnect();
     };
   }, [pushFrame, setConnState, setError, setActivePipeline]);
 
@@ -122,6 +130,7 @@ export function VideoPanel() {
         setConnState('playing');
         setActivePipeline(status.pipeline);
         setError(null);
+        setReconnecting(status.reconnecting);
       }
 
       syncDelivery();
@@ -257,6 +266,12 @@ export function VideoPanel() {
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
           </svg>
+        </div>
+      )}
+
+      {reconnecting && connState === 'playing' && (
+        <div className="absolute top-2 left-2 px-2 py-1 rounded bg-amber-900/70 text-amber-100 text-[10px] pointer-events-none">
+          Переподключение…
         </div>
       )}
 

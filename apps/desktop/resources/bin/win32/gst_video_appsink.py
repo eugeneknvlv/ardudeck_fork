@@ -187,6 +187,7 @@ def main() -> int:
     running = {"value": True}
     frames_emitted = {"count": 0}
     exit_status = {"code": 0}
+    reconnects = {"count": 0}
 
     def shutdown(*_args):
         running["value"] = False
@@ -194,6 +195,19 @@ def main() -> int:
         loop_ptr = loop_holder.get("loop")
         if loop_ptr:
             glib.g_main_loop_quit(loop_ptr)
+
+    def restart_pipeline(reason: str) -> None:
+        """Live pipelines drop (RTSP EOS, 'stream is over', etc.) — restart like Mission Planner."""
+        if not running["value"]:
+            return
+        reconnects["count"] += 1
+        attempt = reconnects["count"]
+        if attempt == 1:
+            print(f"Stream interrupted ({reason}), reconnecting…", file=sys.stderr)
+        elif attempt % 20 == 0:
+            print(f"Still reconnecting ({reason}), attempt {attempt}…", file=sys.stderr)
+        gst.gst_element_set_state(pipeline, GST_STATE_NULL)
+        gst.gst_element_set_state(pipeline, GST_STATE_PLAYING)
 
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
@@ -213,25 +227,27 @@ def main() -> int:
         msg = gst.gst_bus_timed_pop_filtered(bus, 0, GST_MESSAGE_ERROR | GST_MESSAGE_EOS)
         if msg:
             msg_type = gst.gst_message_get_type(msg)
+            reason = "end of stream"
             if msg_type == GST_MESSAGE_ERROR:
                 gerr = c_ptr()
                 gdebug = c_ptr()
+                reason = "pipeline error"
                 if gst.gst_message_parse_error(msg, ctypes.byref(gerr), ctypes.byref(gdebug)):
-                    print(gerror_message(gerr, glib), file=sys.stderr)
+                    reason = gerror_message(gerr, glib)
+                    print(reason, file=sys.stderr)
                     if gdebug:
                         debug_text = ctypes.cast(gdebug, ctypes.c_char_p).value
                         if debug_text:
                             print(debug_text.decode("utf-8", errors="replace"), file=sys.stderr)
                 else:
-                    print("GStreamer pipeline error", file=sys.stderr)
-                if frames_emitted["count"] == 0:
-                    exit_status["code"] = 1
-            shutdown()
-            return False
+                    reason = "GStreamer pipeline error"
+                    print(reason, file=sys.stderr)
+            restart_pipeline(reason)
+            return True
 
         if gstapp.gst_app_sink_is_eos(appsink):
-            shutdown()
-            return False
+            restart_pipeline("appsink eos")
+            return True
 
         sample = gstapp.gst_app_sink_try_pull_sample(appsink, 0)
         if not sample:

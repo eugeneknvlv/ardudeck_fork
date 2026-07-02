@@ -444,6 +444,7 @@ export const IPC_CHANNELS = {
   VIDEO_STATUS: 'video:status',
   VIDEO_FRAME: 'video:frame',
   VIDEO_STREAM_END: 'video:stream-end',
+  VIDEO_RECONNECTING: 'video:reconnecting',
   VIDEO_PANEL_ATTACH: 'video:panel-attach',
   VIDEO_PANEL_DETACH: 'video:panel-detach',
   VIDEO_SET_DELIVERY: 'video:set-delivery',

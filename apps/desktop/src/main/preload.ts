@@ -240,6 +240,13 @@ const api = {
     ipcRenderer.on(IPC_CHANNELS.VIDEO_STREAM_END, handler);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.VIDEO_STREAM_END, handler);
   },
+  videoOnReconnecting: (callback: (active: boolean) => void): (() => void) => {
+    const handler = (_event: unknown, payload: { active: boolean }) => {
+      callback(payload.active);
+    };
+    ipcRenderer.on(IPC_CHANNELS.VIDEO_RECONNECTING, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.VIDEO_RECONNECTING, handler);
+  },
   videoPanelAttach: (): Promise<{ success: boolean }> =>
     ipcRenderer.invoke(IPC_CHANNELS.VIDEO_PANEL_ATTACH),
   videoPanelDetach: (): Promise<{ success: boolean }> =>
@@ -250,7 +257,7 @@ const api = {
     ipcRenderer.invoke(IPC_CHANNELS.VIDEO_SET_BOUNDS),
   videoStop: (): Promise<{ success: boolean }> =>
     ipcRenderer.invoke(IPC_CHANNELS.VIDEO_STOP),
-  videoStatus: (): Promise<{ running: boolean; pipeline: string | null; gstreamerAvailable: boolean }> =>
+  videoStatus: (): Promise<{ running: boolean; pipeline: string | null; gstreamerAvailable: boolean; reconnecting: boolean }> =>
     ipcRenderer.invoke(IPC_CHANNELS.VIDEO_STATUS),
   videoConfigList: (): Promise<Array<{ id: string; name: string; pipeline: string; updatedAt: number }>> =>
     ipcRenderer.invoke(IPC_CHANNELS.VIDEO_CONFIG_LIST),
